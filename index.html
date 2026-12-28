@@ -75,14 +75,16 @@ const TESTS = [
   { id: 'test:groceries', ico: '🛒', title: '買菜', sub: '記住清單、點對商品，約 4 分鐘', href: 'tests/groceries.html' },
   { id: 'test:lines', ico: '🧩', title: '接線', sub: '把線接回來，約 5 分鐘', href: 'tests/lines.html' },
 ];
+// 照護經驗問卷（主系統 survey.html）。選填：不列入「今天請您完成」的計數，永遠排最後。
+// ★2026-12-28 術後每個時點（T1 加護病房、T2 病房、T3 出院前）都列出，每個時點可各填一次；網址帶 ?pk=&phase=，該時點填過才打勾。
+const PREMS = sub => ({ id: 'prems', ico: '💬', title: '照護經驗問卷（選填）', sub: sub, href: (window.COG_CONFIG||{}).PREMS_URL || 'https://b101099132-bit.github.io/PMS-csc/survey.html', external: true, optional: true });
 const PLAN = {
   T0: [QOR, ...TESTS],
-  T1: [QOR, ...TESTS],
-  T2: [QOR, ...TESTS],
+  T1: [QOR, ...TESTS, PREMS('想跟我們說說這幾天的照護感受時再填，約 5 分鐘')],
+  T2: [QOR, ...TESTS, PREMS('想跟我們說說這幾天的照護感受時再填，約 5 分鐘')],
   T3: [ { id: 'eq5d', ico: '💚', title: '健康狀況問卷', sub: '5 題 + 1 個刻度，約 2 分鐘', href: 'eq5d.html' },
         ...TESTS,
-        // 選填：不列入「今天請您完成」的計數，永遠排最後；出院前想填再填，或回診時掃 QR code 填
-        { id: 'prems', ico: '💬', title: '照護經驗問卷（選填）', sub: '出院前或回診時填寫，約 5 分鐘', href: (window.COG_CONFIG||{}).PREMS_URL || 'https://b101099132-bit.github.io/PMS-csc/survey.html', external: true, optional: true } ],
+        PREMS('出院前或回診時填寫，約 5 分鐘') ],   // 回診時也可掃 QR code 填
 };
 
 function alertMsg(type, msg) { const a = $('alert'); a.className = 'alert show ' + type; a.textContent = msg; }
@@ -111,7 +113,7 @@ function render(d) {
   $('todos').innerHTML = items.map(it => {
     const isDone = it.id === 'qor15' ? done.qor15 : it.id === 'eq5d' ? done.eq5d : it.id === 'prems' ? !!done.prems : it.id.startsWith('test:') ? !!done.tests[it.id.slice(5)] : false;
     if (!isDone && !it.soon && !it.optional) remain++;
-    const href = it.external ? it.href + (d.pk ? '?pk=' + encodeURIComponent(d.pk) : '') : it.href + '?phase=' + ph;
+    const href = it.external ? it.href + (d.pk ? '?pk=' + encodeURIComponent(d.pk) + '&phase=' + ph : '') : it.href + '?phase=' + ph;
     const cls = 'todo' + (isDone ? ' done' : '') + (it.optional ? ' optional' : '');
     const chk = isDone ? '✓ 已完成' : it.soon ? '即將開放' : it.optional ? '想填再填 ›' : '點這裡開始 ›';
     return (isDone || it.soon) ? `<div class="${cls}"><span class="ico">${it.ico}</span><span class="t"><b>${it.title}</b><small>${it.sub}</small></span><span class="chk">${chk}</span></div>`

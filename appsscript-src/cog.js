@@ -210,7 +210,9 @@ function handlePatientResults(e) {
       if (sv && sv.getLastRow() > 1) {
         const hdr = sv.getRange(1, 1, 1, sv.getLastColumn()).getValues()[0].map(String);
         const c = hdr.indexOf('病人PK'), t = hdr.indexOf('時間戳記'), o = hdr.indexOf('整體滿意度');
-        if (c >= 0) out.prems = sv.getRange(2, 1, sv.getLastRow() - 1, hdr.length).getValues().filter(r => String(r[c]) === pk).map(r => ({ '時間戳記': fmt(r[t]), '整體滿意度': o >= 0 ? r[o] : '' }));
+        const ph = hdr.indexOf('平板時點'), tm = hdr.indexOf('填寫時間');   // ★2026-12-28 每個時點可各填一次：一併回傳時點與病人自選的填寫時間
+        if (c >= 0) out.prems = sv.getRange(2, 1, sv.getLastRow() - 1, hdr.length).getValues().filter(r => String(r[c]) === pk).map(r => ({ '時間戳記': fmt(r[t]), '整體滿意度': o >= 0 ? r[o] : '',
+          '平板時點': ph >= 0 ? String(r[ph] || '') : '', '填寫時間': tm >= 0 ? String(r[tm] || '') : '' }));
       }
     } catch (ignore) {}
     return jsonpResponse(p.callback, out);
@@ -356,14 +358,16 @@ function cogPhaseOf(surgeryDate, override) {
 }
 function cogDoneFor(token, phase, pk) {
   const done = { qor15: false, eq5d: false, tests: {}, prems: false };
-  // 照護經驗問卷（主系統「滿意度問卷」表）：有這位病人主鍵的紀錄即視為已填
+  // 照護經驗問卷（主系統「滿意度問卷」表）
+  // ★2026-12-28 每個時點可各填一次：這位病人主鍵、且「平板時點」等於目前時點的紀錄才算已填。
+  //   沒有時點的舊紀錄（改版前只有出院前 T3 會列出這份問卷）一律算 T3。
   try {
     if (pk) {
       const sv = cogSS().getSheetByName('滿意度問卷');
       if (sv && sv.getLastRow() > 1) {
-        const hdr = sv.getRange(1, 1, 1, sv.getLastColumn()).getValues()[0].map(String);
-        const c = hdr.indexOf('病人PK');
-        if (c >= 0) done.prems = sv.getRange(2, c + 1, sv.getLastRow() - 1, 1).getValues().some(r => String(r[0]) === String(pk));
+        const hdr = sv.getRange(1, 1, 1, sv.getLastColumn()).getValues()[0].map(h => String(h).trim());
+        const c = hdr.indexOf('病人PK'), ph = hdr.indexOf('平板時點');
+        if (c >= 0) done.prems = sv.getRange(2, 1, sv.getLastRow() - 1, hdr.length).getValues().some(r => String(r[c]) === String(pk) && ((ph >= 0 && String(r[ph]).trim()) || 'T3') === phase);
       }
     }
   } catch (ignore) {}
