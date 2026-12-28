@@ -35,6 +35,11 @@
   .pt .btn { min-height: 44px; padding: 6px 16px; font-size: 16px; }
   .small { font-size: 14px; color: var(--ink-faint); }
   .step { font-family: var(--font-serif); color: var(--gold); font-size: 15px; letter-spacing: .1em; }
+  /* ★2026-12-28 離線施測 */
+  .netbar { border-radius: var(--radius); padding: 10px 14px; margin-bottom: 12px; font-size: 15px; line-height: 1.6; display: none; }
+  .netbar.off { display: block; background: #FBF3DE; color: #7A5A12; border: 1px solid #EBD9A8; }
+  .netbar.queue { display: block; background: #EEF2F7; color: #2C4866; border: 1px solid #DCE3EB; }
+  .netbar .btn { min-height: 40px; padding: 4px 14px; font-size: 15px; margin-left: 8px; }
 </style>
 </head>
 <body>
@@ -48,6 +53,8 @@
   </div>
 
   <div id="main" style="display:none">
+    <div id="offBar" class="netbar"></div>
+    <div id="queueBar" class="netbar"></div>
     <!-- 病人 -->
     <div class="card">
       <div class="label">病人</div>
@@ -70,7 +77,7 @@
 
     <!-- 步驟 2 -->
     <div class="card">
-      <div class="step">步驤 2</div><div class="label">畫時鐘（病人用手指畫）</div>
+      <div class="step">步驟 2</div><div class="label">畫時鐘（病人用手指畫）</div>
       <div class="say">「接下來我要請你畫時鐘。首先把時鐘上該有的數字全都寫下來。」完成後：「現在把指針設在 11 點 10 分。」</div>
       <div class="hint">必要時重複說明（這不是記憶測驗）。三分鐘內畫不完就進入步驟 3。</div>
       <div class="clockwrap" id="clockwrap"><canvas id="bg"></canvas><canvas id="ink"></canvas></div>
@@ -111,6 +118,7 @@
 <script>
 const { $, jsonp, session, submit } = COG;
 const WORDS = [['香蕉','朝陽','椅子'],['領袖','季節','桌子'],['村莊','廚房','嬰兒'],['河流','國家','手指'],['船長','花園','照片'],['女兒','天堂','高山']];
+let OFFLINE = false;   // ★2026-12-28 這次是離線解鎖（沒有向後端驗證）
 let KEY = '', ver = Math.floor(Math.random() * 6), patient = null, recall = [false, false, false], clockScore = null, strokes = [], cur = null, clockStart = null, timerId = null;
 
 function alertMsg(type, msg) { const a = $('alert'); a.className = 'alert show ' + type; a.textContent = msg; if (type === 'ok') setTimeout(() => a.classList.remove('show'), 5000); }
@@ -120,26 +128,58 @@ async function unlock() {
   if (!k) return alertMsg('err', '請輸入通行碼');
   const btn = document.querySelector('#keyCard .btn-primary'); btn.disabled = true; btn.textContent = '驗證中…';
   const fail = msg => { btn.disabled = false; btn.textContent = '解鎖'; alertMsg('err', msg); $('keyCard').insertAdjacentHTML('beforeend', '<div class="err-msg" style="display:block" id="keyErr">' + msg + '</div>'); const old = document.querySelectorAll('#keyErr'); old.forEach((e, i) => { if (i < old.length - 1) e.remove(); }); };
+  const enter = () => { $('keyCard').style.display = 'none'; $('main').style.display = 'block'; renderVer(); renderRecall(); initCanvas(); netBars(); loadBound(); };
+  // ★2026-12-28 沒有網路（或連不上後端）時：這台平板記住的通行碼在 30 天內連線驗證過，就可以離線解鎖
+  const offline = (why) => {
+    const o = session.offlineUnlock($('key').value.trim());
+    if (!o.ok) return fail(why + '。' + o.reason + '。');
+    KEY = o.key; OFFLINE = true; OFFLINE_AT = o.at; enter();
+  };
+  if (navigator.onLine === false) return offline('目前沒有網路');
   try {
-    const r = await jsonp({ action: 'role', key: k }, 20000);
+    const r = await jsonp({ action: 'role', key: k }, session.offlineUnlock($('key').value.trim()).ok ? 8000 : 20000);   // 可以離線解鎖時不必等太久
     if (!r) return fail('後端沒有回應');
     if (r.error) return fail('後端錯誤：' + r.error);
-    if (!r.role) return fail('通行碼不正確（後端回覆 role=null）。請用網址 ?action=role&key=…&callback=cb 測試。');
-    KEY = k; session.setStaffKey(k);
-    $('keyCard').style.display = 'none'; $('main').style.display = 'block';
-    renderVer(); renderRecall(); initCanvas(); loadBound();
-  } catch (e) { fail('連線失敗：' + e.message); }
+    if (!r.role) { if (k === session.staffKey()) session.setStaffKey('');   // 後端已不認這組通行碼（例如已更換）：這台平板不再記住它，也就不能再用它離線解鎖
+      return fail('通行碼不正確（後端回覆 role=null）。請用網址 ?action=role&key=…&callback=cb 測試。'); }
+    KEY = k; OFFLINE = false; session.setStaffKey(k);
+    enter();
+  } catch (e) { offline('連線失敗：' + e.message); }
 }
+let OFFLINE_AT = 0;
+function fmtAt(ms) { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return d.getFullYear() + '/' + p(d.getMonth() + 1) + '/' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()); }
+/* 上方兩條提示：離線模式、這台平板還有幾筆暫存未上傳 */
+function netBars() {
+  const off = OFFLINE || navigator.onLine === false, n = COG.queueLength();
+  $('offBar').className = 'netbar' + (off ? ' off' : '');
+  $('offBar').textContent = off ? '離線模式：目前連不上網路' + (OFFLINE && OFFLINE_AT ? '，以這台平板 ' + fmtAt(OFFLINE_AT) + ' 驗證過的通行碼解鎖' : '') + '。可以照常施測，紀錄會先存在這台平板，連上網路後自動上傳。離線時只能對這台平板已綁定的病人施測。' : '';
+  $('queueBar').className = 'netbar' + (n ? ' queue' : '');
+  $('queueBar').innerHTML = n ? '這台平板有 <b>' + n + '</b> 筆紀錄暫存、尚未上傳。' + (navigator.onLine === false ? '連上網路後會自動上傳；上傳前請不要清除 Safari 的網站資料。' : '<button class="btn btn-ghost" onclick="flushNow(this)">立即上傳</button>') : '';
+}
+async function flushNow(btn) { btn.disabled = true; btn.textContent = '上傳中…'; await COG.flushQueue(); netBars(); if (COG.queueLength()) alertMsg('err', '還有紀錄沒傳出去，請確認網路後再試。'); else alertMsg('ok', '暫存的紀錄已全部上傳。請到「查看結果」確認。'); }
+document.addEventListener('cog-queue', netBars);
+window.addEventListener('online', () => { setTimeout(netBars, 1500); if ($('main').style.display !== 'none' && !patient) loadBound(); });
+window.addEventListener('offline', netBars);
+const useBtn = '　<button class="btn btn-primary" style="min-height:40px;padding:4px 14px;font-size:15px" onclick="useBound()">就是這位</button>';
 async function loadBound() {
-  if (!session.token()) { $('boundInfo').textContent = '這台平板目前沒有綁定病人，請用下方搜尋選擇。'; return; }
-  let d = null;
-  try { d = await jsonp({ action: 'lookupTablet', token: session.token(), key: KEY }, 20000); } catch (e) {}
+  if (!session.token()) { $('boundInfo').textContent = '這台平板目前沒有綁定病人，' + (navigator.onLine === false ? '離線時無法搜尋，請連上網路後再選病人。' : '請用下方搜尋選擇。'); return; }
+  let d = null, netFail = navigator.onLine === false;
+  if (!netFail) { try { d = await jsonp({ action: 'lookupTablet', token: session.token(), key: KEY }, OFFLINE ? 6000 : 20000); } catch (e) { netFail = true; } }
+  if (d && d.ok && d.pk) session.setStaffBound({ token: session.token(), pk: d.pk, name: d.fullName || d.name, gender: d.gender || '', age: d.age || '', surgeryDate: d.surgeryDate || '', masked: !d.fullName });   // 連線查到就更新這台平板記下的資料
+  if (netFail) {   // ★2026-12-28 連不上：用這台平板記下的綁定資料
+    const c = session.staffBound();
+    if (c) { window._bound = { pk: c.pk, fullName: c.name, name: c.name, gender: c.gender, age: c.age, surgeryDate: c.surgeryDate };
+      $('boundInfo').innerHTML = '這台平板綁定的病人：<b>' + (c.name || '（姓名未記錄）') + '</b>（預定手術 ' + (c.surgeryDate || '未排') + '）<span class="small">　離線，使用這台平板記下的綁定資料' + (c.masked ? '（姓名為遮罩）' : '') + '</span>' + useBtn; }
+    else $('boundInfo').textContent = '目前沒有網路，這台平板也沒有記下綁定病人的資料。請連上網路後再試（連線開過一次這一頁或綁定頁，之後就能離線施測）。';
+    netBars(); return;
+  }
   if (d && d.ok && d.pk) { window._bound = d; $('boundInfo').innerHTML = '這台平板綁定的病人：<b>' + (d.fullName || d.name) + '</b>（預定手術 ' + (d.surgeryDate || '未排') + '）　<button class="btn btn-primary" style="min-height:40px;padding:4px 14px;font-size:15px" onclick="useBound()">就是這位</button>'; }
   else $('boundInfo').textContent = '這台平板目前沒有有效綁定，請用下方搜尋選擇。';
 }
 function useBound() { const d = window._bound; choose({ pk: d.pk, name: d.fullName || d.name, gender: d.gender, age: d.age, scheduledDate: d.surgeryDate }); }
 async function search() {
   const q = $('q').value.trim(); if (!q) return;
+  if (navigator.onLine === false) return $('results').innerHTML = '<span class="small">目前沒有網路，無法搜尋。離線時只能對這台平板已綁定的病人施測。</span>';
   $('results').innerHTML = '<span class="small">搜尋中…</span>';
   try {
     const r = await jsonp({ action: 'searchPatients', key: KEY, q });
@@ -200,8 +240,13 @@ async function submitAll() {
   const r = recall.filter(Boolean).length;
   const res = await submit({ action: 'submitMiniCog', key: KEY, pk: patient.pk, wordVersion: '第' + (ver + 1) + '版', recall: r, clock: clockScore, total: r + clockScore,
     clockPng: clockPng(), examiner: $('examiner').value.trim(), note: ($('fail3').classList.contains('sel') ? '複誦失敗三次；' : '') + $('note').value.trim() });
-  alertMsg('ok', (res === 'queued' ? '目前離線，紀錄已暫存，有網路時自動送出。' : '已儲存。') + ' 總分 ' + (r + clockScore) + '。');
-  setTimeout(() => location.reload(), 1800);
+  if (res === 'lost') {   // ★2026-12-28 連暫存都寫不進去：留在這一頁，不重新載入，讓施測者抄下分數
+    $('submitBtn').disabled = false;
+    return alertMsg('err', '目前離線，而且這台平板無法暫存紀錄（儲存空間不足或瀏覽器禁止儲存）。這筆還沒有存下來：請先抄下分數（總分 ' + (r + clockScore) + '），不要關閉這一頁，連上網路後再按一次送出。');
+  }
+  alertMsg('ok', (res === 'queued' ? '目前離線，紀錄已暫存在這台平板，連上網路後自動上傳。' : '已儲存。') + ' 總分 ' + (r + clockScore) + '。');
+  netBars();
+  setTimeout(() => location.reload(), res === 'queued' ? 3000 : 1800);
 }
 (function init() { const m = location.hash.match(/k=([^&]+)/); if (m) $('key').value = decodeURIComponent(m[1]); if (m || session.staffKey()) unlock(); })();
 </script>

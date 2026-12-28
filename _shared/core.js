@@ -6,7 +6,9 @@
   const CFG = window.COG_CONFIG || {};
   const APPS_SCRIPT_URL = CFG.APPS_SCRIPT_URL || '';
   if (!APPS_SCRIPT_URL || APPS_SCRIPT_URL.indexOf('PASTE_') === 0) console.warn('PMS-cog：尚未在 _shared/config.js 設定 APPS_SCRIPT_URL');
-  const LS = { token: 'cog-token', patient: 'cog-patient', queue: 'cog-queue', device: 'cog-device', staffKey: 'cog-staff-key', lookup: 'cog-last-lookup' };
+  const LS = { token: 'cog-token', patient: 'cog-patient', queue: 'cog-queue', device: 'cog-device', staffKey: 'cog-staff-key', lookup: 'cog-last-lookup',
+    staffKeyAt: 'cog-staff-key-at', staffBound: 'cog-staff-bound' };   // ★2026-12-28 離線施測：通行碼上次連線驗證的時間、這台平板綁定病人的資料
+  const OFFLINE_UNLOCK_DAYS = 30;   // 通行碼連線驗證過後，幾天內可以離線解鎖
 
   const ls = {
     get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
@@ -45,15 +47,17 @@
     await fetch(APPS_SCRIPT_URL, { method: 'POST', mode: 'no-cors', body: fd, cache: 'no-store' });
   }
 
-  // 離線排隊：送不出去先存，之後有網路再補送。回傳 'sent' 或 'queued'
+  // 離線排隊：送不出去先存，之後有網路再補送。回傳 'sent' 或 'queued'；
+  // ★2026-12-28 連暫存也寫不進去（平板儲存空間滿、或瀏覽器禁止儲存）時回傳 'lost'，呼叫端要提醒使用者，不可當成已存。
   async function submit(data) {
     data = Object.assign({ device: deviceId(), clientTs: new Date().toISOString() }, data);
     if (!data.token && data.action !== 'submitMiniCog') data.token = ls.get(LS.token) || '';
-    if (navigator.onLine === false) { enqueue(data); return 'queued'; }
+    if (navigator.onLine === false) return enqueue(data) ? 'queued' : 'lost';
     try { await postNow(data); return 'sent'; }
-    catch (e) { enqueue(data); return 'queued'; }
+    catch (e) { return enqueue(data) ? 'queued' : 'lost'; }
   }
-  function enqueue(data) { const q = ls.json(LS.queue, []); q.push(data); ls.set(LS.queue, JSON.stringify(q)); }
+  // 寫完再讀回來核對，確認真的存進去了
+  function enqueue(data) { const q = ls.json(LS.queue, []); q.push(data); ls.set(LS.queue, JSON.stringify(q)); return ls.json(LS.queue, []).length === q.length; }
   function queueLength() { return ls.json(LS.queue, []).length; }
   let flushing = false;
   async function flushQueue() {
@@ -65,7 +69,9 @@
     for (const item of q) {
       try { await postNow(item); } catch (e) { rest.push(item); }
     }
-    ls.set(LS.queue, JSON.stringify(rest));
+    // ★2026-12-28 補送期間新排進來的紀錄（排在原本那幾筆後面）要留著，不能被這次的結果蓋掉
+    const added = ls.json(LS.queue, []).slice(q.length);
+    ls.set(LS.queue, JSON.stringify(rest.concat(added)));
     flushing = false;
     document.dispatchEvent(new CustomEvent('cog-queue', { detail: { remaining: rest.length } }));
   }
@@ -77,10 +83,34 @@
   const session = {
     token() { return ls.get(LS.token) || ''; },
     patient() { return ls.json(LS.patient, null); },
-    setBinding(token, patient) { ls.set(LS.token, token); ls.set(LS.patient, JSON.stringify(patient || {})); ls.del(LS.lookup); },
-    clear() { ls.del(LS.token); ls.del(LS.patient); ls.del(LS.lookup); },
+    setBinding(token, patient) { ls.set(LS.token, token); ls.set(LS.patient, JSON.stringify(patient || {})); ls.del(LS.lookup); ls.del(LS.staffBound); },
+    clear() { ls.del(LS.token); ls.del(LS.patient); ls.del(LS.lookup); ls.del(LS.staffBound); },
     staffKey() { return ls.get(LS.staffKey) || ''; },
-    setStaffKey(k) { if (k) ls.set(LS.staffKey, k); else ls.del(LS.staffKey); },
+    // 只在「連線驗證成功」後呼叫：同時記下驗證時間（離線解鎖用）
+    setStaffKey(k) { if (k) { ls.set(LS.staffKey, k); ls.set(LS.staffKeyAt, String(Date.now())); } else { ls.del(LS.staffKey); ls.del(LS.staffKeyAt); } },
+    staffKeyAt() { return parseInt(ls.get(LS.staffKeyAt) || '0', 10) || 0; },
+    /* ★2026-12-28 離線解鎖：這台平板記住的通行碼在 OFFLINE_UNLOCK_DAYS 天內連線驗證過，且輸入的通行碼（有輸入時）與它相同。
+       回傳 { ok, key, at } 或 { ok:false, reason }。離線時無法向後端驗證，所以只接受曾經驗證成功的那一組。 */
+    offlineUnlock(typed) {
+      const k = this.staffKey(), at = this.staffKeyAt();
+      if (!k) return { ok: false, reason: '這台平板沒有記住通行碼，要先連上網路解鎖一次' };
+      if (typed && typed !== k) return { ok: false, reason: '目前沒有網路，無法驗證新的通行碼；輸入的通行碼和這台平板上次驗證過的不同' };
+      if (!at) return { ok: false, reason: '這台平板還沒有離線解鎖的紀錄，要先連上網路解鎖一次' };
+      if (Date.now() - at > OFFLINE_UNLOCK_DAYS * 86400000) return { ok: false, reason: '通行碼已超過 ' + OFFLINE_UNLOCK_DAYS + ' 天沒有連線驗證，要先連上網路解鎖一次' };
+      return { ok: true, key: k, at: at };
+    },
+    /* ★2026-12-28 這台平板綁定病人的資料（工作人員用；離線施測 Mini-Cog 時不必連線查詢）。
+       綁定頁在綁定成功時存；Mini-Cog 頁連線查到時也會更新。只認目前這個 token；換綁或解除時清掉。
+       沒有時退而用病人端上次查詢的結果（有主鍵，姓名是遮罩過的）。 */
+    setStaffBound(o) { if (o && o.pk && o.token) ls.set(LS.staffBound, JSON.stringify(Object.assign({ at: Date.now() }, o))); },
+    staffBound() {
+      const token = this.token(); if (!token) return null;
+      const c = ls.json(LS.staffBound, null);
+      if (c && c.token === token && c.pk) return c;
+      const l = ls.json(LS.lookup, null);
+      if (l && l.ok && l.pk) return { token: token, pk: l.pk, name: l.name || '', gender: '', age: '', surgeryDate: l.surgeryDate || '', masked: true, at: l.cachedAt || 0 };
+      return null;
+    },
     // 查詢今日時點；離線時用上次結果
     async lookup() {
       const token = this.token();
@@ -141,5 +171,5 @@
     } catch (e) {}
   }
 
-  window.COG = { finishTest, rng, URL: APPS_SCRIPT_URL, CFG, jsonp, submit, flushQueue, queueLength, session, deviceId, phaseFromUrl, PHASE_LABEL, $, shuffle, fmtTime, funLogger };
+  window.COG = { finishTest, rng, URL: APPS_SCRIPT_URL, CFG, jsonp, submit, flushQueue, queueLength, session, deviceId, phaseFromUrl, PHASE_LABEL, $, shuffle, fmtTime, funLogger, OFFLINE_UNLOCK_DAYS };
 })();

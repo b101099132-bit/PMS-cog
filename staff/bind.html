@@ -173,6 +173,7 @@ async function search() {
     const r = await jsonp({ action: 'searchPatients', key: KEY, q: q });
     if (r.error) return $('results').innerHTML = '<span class="small">' + (r.error === 'unauthorized' ? '通行碼無效' : r.error) + '</span>';
     if (!r.list.length) return $('results').innerHTML = '<span class="small">找不到符合的病人</span>';
+    window._lastList = r.list;   // ★2026-12-28 綁定成功時從這裡取姓名等資料
     $('results').innerHTML = r.list.map(p => `
       <div class="pt">
         <div class="info"><b>${p.name}</b> ${p.gender || ''} ${p.age ? p.age + ' 歲' : ''}
@@ -189,6 +190,9 @@ async function bind(pk, btn) {
     const r = await jsonp({ action: 'bindTablet', key: KEY, pk: pk, device: deviceId() });
     if (r.error) { alertMsg('err', r.error); btn.disabled = false; btn.textContent = '綁定這位'; return; }
     session.setBinding(r.token, { name: r.name, scheduledDate: r.scheduledDate });
+    // ★2026-12-28 記下這位病人的主鍵與姓名，之後沒有網路也能對他施測 Mini-Cog
+    const bp = (window._lastList || []).filter(x => x.pk === pk)[0] || {};
+    session.setStaffBound({ token: r.token, pk: pk, name: bp.name || r.name, gender: bp.gender || '', age: bp.age || '', surgeryDate: r.scheduledDate || bp.scheduledDate || '' });
     alertMsg('ok', '已綁定 ' + r.name + '。可以把平板交給病人了。');
     $('results').innerHTML = ''; $('q').value = '';
     renderState(); loadList();
