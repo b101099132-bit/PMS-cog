@@ -82,7 +82,9 @@ const PLAN = {
   T0: [QOR, ...TESTS],
   T1: [QOR, ...TESTS, PREMS('想跟我們說說這幾天的照護感受時再填，約 5 分鐘')],
   T2: [QOR, ...TESTS, PREMS('想跟我們說說這幾天的照護感受時再填，約 5 分鐘')],
-  T3: [ { id: 'eq5d', ico: '💚', title: '健康狀況問卷', sub: '5 題 + 1 個刻度，約 2 分鐘', href: 'eq5d.html' },
+  // ★2026-12-28 出院前也收 QoR-15（原本只有 EQ-5D，沒有出院前的恢復品質分數）
+  T3: [ QOR,
+        { id: 'eq5d', ico: '💚', title: '健康狀況問卷', sub: '5 題 + 1 個刻度，約 2 分鐘', href: 'eq5d.html' },
         ...TESTS,
         PREMS('出院前或回診時填寫，約 5 分鐘') ],   // 回診時也可掃 QR code 填
 };
